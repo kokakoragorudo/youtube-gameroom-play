@@ -30,8 +30,8 @@ const HEDGEHOG_X = -0.35;
 const ART_PX = HEDGEHOG_SIZE / 16; // world units per art pixel
 const RESTART_DELAY = 0.6;
 const SPAWN_MARGIN = 0.3; // chimneys appear this far past the screen edge
-const HIGH_FROM_SCORE = 3;
-const HIGH_CHANCE = 0.35;
+const HIGH_FROM_SCORE = 1;
+const HIGH_CHANCE = 0.5;
 
 // Art pixels. The hedgehog's collision box sits inside its 16x16 tile, and its
 // tile sinks one art pixel into the roof so the feet touch the roof line.
@@ -43,7 +43,7 @@ const CHIMNEYS = {
 };
 
 // World units per second; the cap keeps a high chimney clearable.
-const speedAt = (score) => Math.min(1.1 + 0.03 * score, 1.9);
+const speedAt = (score) => Math.min(1.3 + 0.04 * score, 2.1);
 
 const COLORS = {
   sky: '#0b1026',
@@ -200,7 +200,7 @@ function startRun() {
   state.y = 0;
   state.vy = 0;
   state.chimneys = [];
-  state.nextIn = 0; // the first chimney spawns at once and arrives in about 1.5 s
+  state.nextIn = 0; // the first chimney spawns at once and arrives in about 1.3 s
   state.score = 0;
   state.overFor = 0;
   fx.letters = [];
@@ -222,7 +222,7 @@ function press() {
 function spawnChimney(halfWidth) {
   const high = state.score >= HIGH_FROM_SCORE && Math.random() < HIGH_CHANCE;
   state.chimneys.push({ x: halfWidth + SPAWN_MARGIN, kind: high ? 'high' : 'low', scored: false });
-  const gapMin = speedAt(state.score) * AIR_TIME + 0.5;
+  const gapMin = speedAt(state.score) * AIR_TIME + 0.1;
   state.nextIn = gapMin + Math.random() * 0.9;
 }
 
