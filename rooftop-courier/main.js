@@ -5,55 +5,80 @@ const ctx = canvas.getContext('2d');
 const yt = window.ytgame && window.ytgame.IN_PLAYABLES_ENV ? window.ytgame : null;
 
 // Frame indexes into sprites.png, left to right. The order matches sprites.mjs.
-const SHEET = { src: 'sprites.png', tile: 16, frames: { run: [0, 1], jump: [2] } };
+const SHEET = {
+  src: 'sprites.png',
+  tile: 16,
+  frames: { run0: 0, run1: 1, jump: 2, hit: 3, chimneyLow: 4, chimneyHigh: 5, roof: 6, letter: 7 },
+  run: [0, 1],
+};
 const sprites = new Image();
 sprites.src = SHEET.src;
 const spritesReady = sprites.decode();
 
-// Lengths are in units of half the shorter screen side, so a resize or any
-// aspect ratio keeps the game state. y is the height above the roof, vy the
-// vertical speed, t the elapsed time, and dist the distance scrolled, which
-// drives the scroll offsets and the run cycle so both stop together on game over.
-const GRAVITY = 6;
-const JUMP_SPEED = 2.1;
-const RUN_STEPS_PER_UNIT = 11;
-const RESTART_DELAY = 0.6;
-const FIRST_SPAWN = 1.0;
-const CHIMNEY_CAP = 0.03; // cap thickness; it overhangs each side by half this
-// Narrower than the sprite, so near misses feel fair. The hitbox starts at the
-// hedgehog's feet, so only the height above the roof matters for a hit.
-const HIT_W = 0.24;
+// Lengths are in world units: half the shorter screen side, rounded so one art
+// pixel is a whole number of device pixels (see layout). x is measured from the
+// screen center and y is the height above the roof, so a resize or any aspect
+// ratio keeps the game state. vy is the vertical speed, t the elapsed time that
+// drives animation, and scroll the distance the background has moved.
+const GRAVITY = 5.5;
+const JUMP_SPEED = 2.6;
+const AIR_TIME = (2 * JUMP_SPEED) / GRAVITY;
+const RUN_FPS = 10;
 const ROOF_Y = 0.55; // roof top, below the screen center
 const HEDGEHOG_SIZE = 0.42;
 const HEDGEHOG_X = -0.35;
+const ART_PX = HEDGEHOG_SIZE / 16; // world units per art pixel
+const RESTART_DELAY = 0.6;
+const SPAWN_MARGIN = 0.3; // chimneys appear this far past the screen edge
+const HIGH_FROM_SCORE = 3;
+const HIGH_CHANCE = 0.35;
+
+// Art pixels. The hedgehog's collision box sits inside its 16x16 tile, and its
+// tile sinks one art pixel into the roof so the feet touch the roof line.
+const HITBOX = { x: 3, y: 4, w: 10, h: 11 };
+const SINK = 1;
+const CHIMNEYS = {
+  low: { frame: 'chimneyLow', w: 10, h: 8 },
+  high: { frame: 'chimneyHigh', w: 10, h: 12 },
+};
+
+// World units per second; the cap keeps a high chimney clearable.
+const speedAt = (score) => Math.min(1.1 + 0.03 * score, 1.9);
 
 const COLORS = {
   sky: '#0b1026',
   far: '#161d3f',
+  farChimney: '#12183a',
   roof: '#232b52',
   roofEdge: '#3a4476',
-  chimney: '#8a4a52',
-  chimneyCap: '#b0646c',
+  chimney: '#1b2145',
   window: '#ffd98a',
+  star: '#dfe6ff',
   text: '#ffffff',
-  button: '#ffd98a',
+  button: '#ffd25a',
   buttonText: '#0b1026',
+  flash: '#ff5a6e',
+  dust: '#b9c2e6',
+  letter: '#ffd25a',
+  hit: ['#8a5a3a', '#4a2e1e', '#d63a3a', '#ffffff'],
 };
 
-const state = {
-  phase: 'title',
-  y: 0,
-  vy: 0,
-  t: 0,
-  dist: 0,
-  speed: 0,
-  chimneys: [], // x is the center in units from screen center, h the height above the roof
-  spawnIn: 0,
-  score: 0,
-  best: 0,
-  overFor: 0,
-};
+// Fixed sky positions in world units from the screen center, y up from there.
+const STARS = [
+  [-0.9, 0.95], [-0.5, 0.7], [-0.2, 0.9], [0.3, 0.75], [0.7, 0.95], [0.95, 0.55], [-0.75, 0.4],
+  [0.05, 0.5], [0.55, 0.35], [-0.35, 0.2], [0.85, 0.15], [-1.0, 0.1], [1.0, 1.4], [-0.6, 1.5],
+  [0.2, 1.3], [-0.1, 1.8], [0.6, 1.9], [-0.95, 1.1],
+];
+
+// phase: 'title' -> 'playing' -> 'over' -> 'playing' ...
+// Only game state lives here; playtests snapshot it and must not see effects.
+const state = { phase: 'title', y: 0, vy: 0, t: 0, scroll: 0, chimneys: [], nextIn: 0, score: 0, best: 0, overFor: 0 };
 const view = { width: 0, height: 0, paused: false };
+
+// Effects only. Particles and letters use world units (y up from the roof);
+// shake is in world units and flash is 0..1.
+const MAX_PARTICLES = 200;
+const fx = { particles: [], letters: [], shake: 0, flash: 0 };
 
 // ZzFX parameter lists: volume, randomness, frequency, attack, sustain,
 // release, shape, shapeCurve, slide, deltaSlide, pitchJump, pitchJumpTime,
@@ -86,8 +111,17 @@ const SONG = (() => {
   return [instruments, patterns, [0, 1, 0, 2], 100]; // 4 bars of 2.4 s
 })();
 
+// ZzFX parameter lists, same order as above.
+const SOUNDS = {
+  start: [.5, 0, 330, .02, .08, .12, 0, 1, 8],
+  jump: [.35, .05, 300, 0, .04, .1, 1, 1.5, 12],
+  score: [.5, .05, 1100, 0, .04, .2, 1, 1, 0, 0, 500, .05],
+  hit: [.7, 0, 200, 0, .08, .45, 2, 1.5, -.6, 0, 0, 0, 0, .6],
+};
+
 let audioOn = yt ? yt.system.isAudioEnabled() : true;
 let audioCtx = null;
+let ZZFX = null; // set once zzfx.js has loaded
 
 // The single gate for sound: YouTube's audio setting and the pause state.
 // One context suspend covers the BGM and any later sound effects.
@@ -97,114 +131,162 @@ function syncAudio() {
   else audioCtx.suspend();
 }
 
-// Every difficulty knob grows with score and stops at a cap. gapMin stays above
-// the 0.7 s a jump takes, so a gap is always clearable.
-function difficulty(score) {
+function sfx(name) {
+  if (audioOn && !view.paused && ZZFX) ZZFX.play(...SOUNDS[name]);
+}
+
+// Particle burst; half spreads over the upper half circle only (dust).
+function burst(x, y, count, speed, size, colors, half) {
+  for (let i = 0; i < count && fx.particles.length < MAX_PARTICLES; i++) {
+    const a = Math.random() * Math.PI * (half ? 1 : 2);
+    const v = speed * (0.4 + Math.random() * 0.6);
+    const life = 0.3 + Math.random() * 0.35;
+    fx.particles.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life, max: life, size, color: colors[i % colors.length] });
+  }
+}
+
+function updateFx(dt, worldSpeed) {
+  for (const p of fx.particles) {
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    p.vx *= 1 - 3 * dt;
+    p.vy = p.vy * (1 - 3 * dt) - 1.5 * dt;
+    p.life -= dt;
+  }
+  fx.particles = fx.particles.filter((p) => p.life > 0 && p.y > -0.05);
+  for (const l of fx.letters) {
+    l.x -= worldSpeed * dt;
+    l.y += 0.45 * dt;
+    l.life -= dt;
+  }
+  fx.letters = fx.letters.filter((l) => l.life > 0);
+  fx.shake = Math.max(0, fx.shake - dt * 0.12);
+  fx.flash = Math.max(0, fx.flash - dt * 2.5);
+}
+
+const px = (v, dpr) => Math.round(v * dpr) / dpr;
+
+// The one place that maps art pixels to the screen. scale is whole device
+// pixels per art pixel, and u is the CSS px per world unit derived from it, so
+// sprites, chimneys, jump height and hitboxes all agree and stay crisp at any
+// devicePixelRatio. hedgehog is its destination rect in CSS px.
+function layout() {
+  const dpr = window.devicePixelRatio || 1;
+  const half = Math.min(view.width, view.height) / 2;
+  const scale = Math.max(1, Math.round((HEDGEHOG_SIZE * half * dpr) / SHEET.tile));
+  const u = scale / dpr / ART_PX;
+  const cx = view.width / 2;
+  const roofTop = px(view.height / 2 + ROOF_Y * u, dpr);
+  const size = (SHEET.tile * scale) / dpr;
   return {
-    speed: Math.min(1.2 + 0.06 * score, 2.6),
-    gapMin: 0.95,
-    gapMax: Math.max(1.3, 2.2 - 0.04 * score),
+    dpr, scale, u, cx, roofTop,
+    hedgehog: { x: px(cx + HEDGEHOG_X * u - size / 2, dpr), y: roofTop - size + (SINK * scale) / dpr - px(state.y * u, dpr), size },
   };
+}
+
+function hedgehogBox() {
+  const left = HEDGEHOG_X - HEDGEHOG_SIZE / 2 + HITBOX.x * ART_PX;
+  const bottom = state.y - (SHEET.tile - HITBOX.y - HITBOX.h - SINK) * ART_PX;
+  return { l: left, r: left + HITBOX.w * ART_PX, b: bottom, t: bottom + HITBOX.h * ART_PX };
+}
+
+function chimneyBox(c) {
+  const k = CHIMNEYS[c.kind];
+  return { l: c.x - (k.w / 2) * ART_PX, r: c.x + (k.w / 2) * ART_PX, b: 0, t: k.h * ART_PX };
 }
 
 function startRun() {
   state.phase = 'playing';
-  state.score = 0;
-  state.chimneys = [];
   state.y = 0;
   state.vy = 0;
-  state.spawnIn = FIRST_SPAWN;
-}
-
-// The save is the JSON string {"best": <int>}. Anything else, from an older
-// build or a broken write, reads as no high score.
-function parseBest(raw) {
-  try {
-    const best = JSON.parse(raw).best;
-    return Number.isInteger(best) && best > 0 ? best : 0;
-  } catch {
-    return 0;
-  }
-}
-
-// Resolves true once loadData has finished, so a save can never run before
-// the load. If the load fails we never save, to avoid overwriting a higher
-// stored score we could not read.
-const loaded = yt
-  ? yt.game.loadData().then(
-      (raw) => { state.best = Math.max(state.best, parseBest(raw)); return true; },
-      (err) => { console.warn('loadData failed', err); return false; },
-    )
-  : Promise.resolve(false);
-
-function saveBest() {
-  loaded.then((ok) => {
-    if (ok) return yt.game.saveData(JSON.stringify({ best: state.best }));
-  }).catch((err) => console.warn('saveData failed', err));
-}
-
-function jump() {
-  if (view.paused || state.y > 0) return;
-  state.vy = JUMP_SPEED;
-  state.y = 1e-6;
+  state.chimneys = [];
+  state.nextIn = 0; // the first chimney spawns at once and arrives in about 1.5 s
+  state.score = 0;
+  state.overFor = 0;
+  fx.letters = [];
+  sfx('start');
 }
 
 function press() {
   if (view.paused) return;
   if (state.phase === 'title') startRun();
-  else if (state.phase === 'playing') jump();
-  else if (state.overFor >= RESTART_DELAY) startRun();
+  else if (state.phase === 'playing') {
+    if (state.y > 0) return;
+    state.vy = JUMP_SPEED;
+    state.y = 1e-6;
+    sfx('jump');
+    burst(HEDGEHOG_X, 0, 6, 0.5, 1, [COLORS.dust], true);
+  } else if (state.overFor >= RESTART_DELAY) startRun();
 }
 
-// Screen center to the right edge, in units.
-function edgeX() {
-  return view.width / Math.min(view.width, view.height);
+function spawnChimney(halfWidth) {
+  const high = state.score >= HIGH_FROM_SCORE && Math.random() < HIGH_CHANCE;
+  state.chimneys.push({ x: halfWidth + SPAWN_MARGIN, kind: high ? 'high' : 'low', scored: false });
+  const gapMin = speedAt(state.score) * AIR_TIME + 0.5;
+  state.nextIn = gapMin + Math.random() * 0.9;
 }
 
-function spawnChimney(d) {
-  state.chimneys.push({
-    x: edgeX() + 0.3,
-    w: 0.12 + Math.random() * 0.06,
-    h: 0.1 + Math.random() * 0.08,
-    scored: false,
-  });
-  state.spawnIn = d.gapMin + Math.random() * (d.gapMax - d.gapMin);
+function overlaps(a, b) {
+  return a.l < b.r && a.r > b.l && a.b < b.t && a.t > b.b;
 }
 
 function update(dt) {
   state.t += dt;
+  if (state.phase === 'title') {
+    state.scroll += speedAt(0) * dt;
+    updateFx(dt, 0);
+    return;
+  }
+  if (state.phase === 'over') {
+    state.overFor += dt;
+    updateFx(dt, 0);
+    return;
+  }
+
+  const speed = speedAt(state.score);
+  updateFx(dt, speed);
+  state.scroll += speed * dt;
   if (state.y > 0) {
     state.vy -= GRAVITY * dt;
     state.y += state.vy * dt;
-    if (state.y <= 0) { state.y = 0; state.vy = 0; }
-  }
-  if (state.phase === 'over') { state.overFor += dt; return; }
-
-  const d = difficulty(state.phase === 'playing' ? state.score : 0);
-  state.speed = d.speed;
-  state.dist += state.speed * dt;
-  if (state.phase !== 'playing') return;
-
-  state.spawnIn -= dt;
-  if (state.spawnIn <= 0) spawnChimney(d);
-  for (const c of state.chimneys) {
-    c.x -= state.speed * dt;
-    if (!c.scored && c.x + c.w / 2 < HEDGEHOG_X - HIT_W / 2) {
-      c.scored = true;
-      state.score++;
+    if (state.y <= 0) {
+      state.y = 0;
+      state.vy = 0;
+      burst(HEDGEHOG_X, 0, 4, 0.4, 1, [COLORS.dust], true);
     }
-    if (Math.abs(c.x - HEDGEHOG_X) < (c.w + HIT_W) / 2 && state.y < c.h) {
+  }
+
+  const { u, cx } = layout();
+  const halfWidth = cx / u;
+  state.nextIn -= speed * dt;
+  if (state.nextIn <= 0) spawnChimney(halfWidth);
+  for (const c of state.chimneys) c.x -= speed * dt;
+  state.chimneys = state.chimneys.filter((c) => c.x + 0.3 > -halfWidth);
+
+  const hb = hedgehogBox();
+  for (const c of state.chimneys) {
+    const cb = chimneyBox(c);
+    if (overlaps(hb, cb)) {
       state.phase = 'over';
       state.overFor = 0;
-      state.speed = 0;
+      sfx('hit');
+      burst(HEDGEHOG_X, state.y + 0.12, 40, 1.4, 2, COLORS.hit);
+      fx.shake = 0.04;
+      fx.flash = 1;
       if (state.score > state.best) {
         state.best = state.score;
         saveBest();
       }
-      break;
+      return;
+    }
+    if (!c.scored && cb.r < hb.l) {
+      c.scored = true;
+      state.score++;
+      sfx('score');
+      fx.letters.push({ x: c.x, y: cb.t + 0.05, life: 0.9, max: 0.9 });
+      burst(c.x, cb.t, 10, 1, 2, [COLORS.letter], true);
     }
   }
-  state.chimneys = state.chimneys.filter((c) => c.x > -edgeX() - 0.5);
 }
 
 function resize() {
@@ -226,77 +308,129 @@ function text(str, x, y, size, color) {
   ctx.fillText(str, x, y);
 }
 
+// Rect with both edges snapped to whole device pixels.
+function fillSnap(color, x, y, w, h, dpr) {
+  const x0 = Math.round(x * dpr);
+  const y0 = Math.round(y * dpr);
+  ctx.fillStyle = color;
+  ctx.fillRect(x0 / dpr, y0 / dpr, (Math.round((x + w) * dpr) - x0) / dpr, (Math.round((y + h) * dpr) - y0) / dpr);
+}
+
+function drawFrame(index, x, y, size) {
+  ctx.drawImage(sprites, index * SHEET.tile, 0, SHEET.tile, SHEET.tile, x, y, size, size);
+}
+
 function draw() {
   const { width, height } = view;
-  const dpr = window.devicePixelRatio || 1;
-  const u = Math.min(width, height) / 2;
-  const roofTop = Math.round((height / 2 + ROOF_Y * u) * dpr) / dpr;
+  const L = layout();
+  const { dpr, scale, u, cx, roofTop } = L;
+  const cy = height / 2;
+  const halfWidth = cx / u;
+  const art = scale / dpr; // CSS px per art pixel
+  const tileCss = SHEET.tile * art;
+  const ready = sprites.complete && sprites.naturalWidth;
+  const shakeX = fx.shake > 0 ? px((Math.random() * 2 - 1) * fx.shake * u, dpr) : 0;
+  const shakeY = fx.shake > 0 ? px((Math.random() * 2 - 1) * fx.shake * u, dpr) : 0;
+  const wx = (x) => cx + x * u; // world x to CSS x
 
   ctx.fillStyle = COLORS.sky;
   ctx.fillRect(0, 0, width, height);
 
+  ctx.save();
+  ctx.translate(shakeX, shakeY);
+
+  for (let i = 0; i < STARS.length; i++) {
+    const [x, y] = STARS[i];
+    ctx.globalAlpha = 0.3 + 0.7 * (0.5 + 0.5 * Math.sin(state.t * 2 + i * 1.7));
+    fillSnap(COLORS.star, wx(x), cy - y * u, art, art, dpr);
+  }
+  ctx.globalAlpha = 1;
+
   // Far skyline: blocks with chimneys, slower than the roof for depth.
-  const farPeriod = u * 1.6;
-  const farShift = (state.dist * 0.35 * u) % farPeriod;
-  for (let x = -farShift - farPeriod; x < width + farPeriod; x += farPeriod) {
-    ctx.fillStyle = COLORS.far;
-    ctx.fillRect(x, roofTop - u * 0.55, farPeriod * 0.62, u * 0.55);
-    ctx.fillRect(x + farPeriod * 0.62, roofTop - u * 0.32, farPeriod * 0.38, u * 0.32);
-    ctx.fillStyle = COLORS.window;
-    ctx.fillRect(x + farPeriod * 0.3, roofTop - u * 0.4, u * 0.05, u * 0.07);
-    ctx.fillRect(x + farPeriod * 0.78, roofTop - u * 0.2, u * 0.05, u * 0.07);
+  const farPeriod = 1.6;
+  const farShift = (state.scroll * 0.35) % farPeriod;
+  for (let x = -halfWidth - farPeriod - farShift; x < halfWidth + farPeriod; x += farPeriod) {
+    const X = wx(x);
+    fillSnap(COLORS.far, X, roofTop - 0.55 * u, farPeriod * 0.62 * u, 0.55 * u, dpr);
+    fillSnap(COLORS.far, X + farPeriod * 0.62 * u, roofTop - 0.32 * u, farPeriod * 0.38 * u, 0.32 * u, dpr);
+    fillSnap(COLORS.farChimney, X + farPeriod * 0.12 * u, roofTop - 0.68 * u, 0.09 * u, 0.13 * u, dpr);
+    fillSnap(COLORS.window, X + farPeriod * 0.3 * u, roofTop - 0.4 * u, 0.05 * u, 0.07 * u, dpr);
+    fillSnap(COLORS.window, X + farPeriod * 0.78 * u, roofTop - 0.2 * u, 0.05 * u, 0.07 * u, dpr);
   }
 
+  // Near chimney silhouettes standing behind the roof's front edge.
+  const nearPeriod = 2.1;
+  const nearShift = state.scroll % nearPeriod;
+  for (let x = -halfWidth - nearPeriod - nearShift; x < halfWidth + nearPeriod; x += nearPeriod) {
+    const X = wx(x + nearPeriod * 0.55);
+    fillSnap(COLORS.chimney, X, roofTop - 0.2 * u, 0.16 * u, 0.2 * u, dpr);
+    fillSnap(COLORS.chimney, X - 0.02 * u, roofTop - 0.23 * u, 0.2 * u, 0.04 * u, dpr);
+  }
+
+  // Roof: the shingle tile repeated on whole device pixels, scrolling with the world.
   ctx.fillStyle = COLORS.roof;
   ctx.fillRect(0, roofTop, width, height - roofTop);
-  ctx.fillStyle = COLORS.roofEdge;
-  ctx.fillRect(0, roofTop, width, Math.max(2, u * 0.015));
-  const tile = u * 0.5;
-  const tileShift = (state.dist * u) % tile;
-  for (let x = -tileShift; x < width; x += tile) ctx.fillRect(x, roofTop + u * 0.25, u * 0.02, u * 0.12);
+  if (ready) {
+    const tilePx = SHEET.tile * scale;
+    const off = Math.round(state.scroll * u * dpr) % tilePx;
+    for (let y = Math.round(roofTop * dpr); y < height * dpr; y += tilePx) {
+      for (let x = -off; x < width * dpr; x += tilePx) drawFrame(SHEET.frames.roof, x / dpr, y / dpr, tileCss);
+    }
+  }
+  fillSnap(COLORS.roofEdge, 0, roofTop, width, art, dpr);
 
-  for (const c of state.chimneys) {
-    const left = width / 2 + (c.x - c.w / 2) * u;
-    const h = c.h * u;
-    const cap = CHIMNEY_CAP * u;
-    ctx.fillStyle = COLORS.chimney;
-    ctx.fillRect(left, roofTop - h, c.w * u, h);
-    ctx.fillStyle = COLORS.chimneyCap;
-    ctx.fillRect(left - cap / 2, roofTop - h, c.w * u + cap, cap);
+  if (ready) {
+    for (const c of state.chimneys) {
+      drawFrame(SHEET.frames[CHIMNEYS[c.kind].frame], px(wx(c.x - HEDGEHOG_SIZE / 2), dpr), roofTop - tileCss, tileCss);
+    }
+    const frame = state.phase === 'over' ? SHEET.frames.hit
+      : state.y > 0 ? SHEET.frames.jump
+        : SHEET.run[Math.floor(state.t * RUN_FPS) % SHEET.run.length];
+    drawFrame(frame, L.hedgehog.x, L.hedgehog.y, L.hedgehog.size);
+
+    for (const l of fx.letters) {
+      ctx.globalAlpha = Math.min(1, (l.life / l.max) * 1.5);
+      drawFrame(SHEET.frames.letter, px(wx(l.x - HEDGEHOG_SIZE / 2), dpr), px(roofTop - l.y * u - tileCss, dpr), tileCss);
+    }
+    ctx.globalAlpha = 1;
   }
 
-  if (sprites.complete && sprites.naturalWidth) {
-    // Whole device pixels per source pixel keep the pixel art crisp.
-    const scale = Math.max(1, Math.round((HEDGEHOG_SIZE * u * dpr) / SHEET.tile));
-    const size = (SHEET.tile * scale) / dpr;
-    const frames = state.y > 0 ? SHEET.frames.jump : SHEET.frames.run;
-    const frame = frames[Math.floor(state.dist * RUN_STEPS_PER_UNIT) % frames.length];
-    const x = width / 2 + HEDGEHOG_X * u - size / 2;
-    const y = roofTop - size - Math.round(state.y * u * dpr) / dpr;
-    ctx.drawImage(sprites, frame * SHEET.tile, 0, SHEET.tile, SHEET.tile, Math.round(x * dpr) / dpr, y, size, size);
+  for (const p of fx.particles) {
+    ctx.globalAlpha = p.life / p.max;
+    const s = p.size * art;
+    fillSnap(p.color, wx(p.x) - s / 2, roofTop - p.y * u - s / 2, s, s, dpr);
   }
+  ctx.globalAlpha = 1;
+  ctx.restore();
 
-  const cx = width / 2;
-  const cy = height / 2;
+  const hudY = Math.max(u * 0.12, cy - 0.85 * u);
   if (state.phase === 'title') {
-    if (state.best > 0) text(`Best ${state.best}`, cx, Math.max(u * 0.12, cy - 0.85 * u), u * 0.09, COLORS.text);
-    text('Tap, click, or press Space', cx, cy - 0.3 * u, u * 0.09, COLORS.text);
-    text('to start and to jump', cx, cy - 0.18 * u, u * 0.07, COLORS.text);
-  } else if (state.phase === 'playing') {
-    text(String(state.score), cx, Math.max(u * 0.12, cy - 0.85 * u), u * 0.14, COLORS.text);
+    if (state.best > 0) text(`Best ${state.best}`, cx, hudY, u * 0.09, COLORS.text);
+    text('Rooftop Courier', cx, cy - 0.5 * u, u * 0.17, COLORS.text);
+    text('Tap, click, or press Space', cx, cy - 0.22 * u, u * 0.08, COLORS.text);
+    text('to start and to jump', cx, cy - 0.1 * u, u * 0.07, COLORS.text);
+  } else {
+    text(String(state.score), cx, hudY, u * 0.14, COLORS.text);
   }
 
   if (state.phase === 'over') {
-    ctx.fillStyle = '#000000a0';
+    ctx.fillStyle = '#00000070';
     ctx.fillRect(0, 0, width, height);
-    text('Game over', cx, cy - 0.66 * u, u * 0.14, COLORS.text);
-    text(`Score ${state.score}   Best ${state.best}`, cx, cy - 0.46 * u, u * 0.08, COLORS.text);
+    text('Game over', cx, cy - 0.5 * u, u * 0.14, COLORS.text);
+    text(`Score ${state.score}   Best ${state.best}`, cx, cy - 0.3 * u, u * 0.08, COLORS.text);
     ctx.globalAlpha = state.overFor >= RESTART_DELAY ? 1 : 0.4;
     ctx.fillStyle = COLORS.button;
     ctx.beginPath();
-    ctx.roundRect(cx - 0.45 * u, cy - 0.32 * u, 0.9 * u, 0.24 * u, 0.12 * u);
+    ctx.roundRect(cx - 0.45 * u, cy - 0.15 * u, 0.9 * u, 0.24 * u, 0.12 * u);
     ctx.fill();
-    text('Play again', cx, cy - 0.2 * u, u * 0.09, COLORS.buttonText);
+    text('Play again', cx, cy - 0.03 * u, u * 0.09, COLORS.buttonText);
+    ctx.globalAlpha = 1;
+  }
+
+  if (fx.flash > 0) {
+    ctx.globalAlpha = fx.flash * 0.45;
+    ctx.fillStyle = COLORS.flash;
+    ctx.fillRect(0, 0, width, height);
     ctx.globalAlpha = 1;
   }
 }
@@ -341,14 +475,41 @@ if (yt) {
   });
 }
 
+// The save is the JSON string {"best": <int>}. Anything else, from an older
+// build or a broken write, reads as no high score.
+function parseBest(raw) {
+  try {
+    const best = JSON.parse(raw).best;
+    return Number.isInteger(best) && best > 0 ? best : 0;
+  } catch {
+    return 0;
+  }
+}
+
+// Resolves true once loadData has finished, so a save can never run before
+// the load. If the load fails we never save, to avoid overwriting a higher
+// stored score we could not read.
+const loaded = yt
+  ? yt.game.loadData().then(
+      (raw) => { state.best = Math.max(state.best, parseBest(raw)); return true; },
+      (err) => { console.warn('loadData failed', err); return false; },
+    )
+  : Promise.resolve(false);
+
+function saveBest() {
+  loaded.then((ok) => {
+    if (ok) return yt.game.saveData(JSON.stringify({ best: state.best }));
+  }).catch((err) => console.warn('saveData failed', err));
+}
+
 // ZzFX creates its AudioContext as it loads, which holds the main thread for
 // about 80 ms, so it loads after the load event and stays off the first frame.
 // zzfxm.js is a classic script that reads the globals zzfxG and zzfxR.
 window.addEventListener('load', async () => {
   try {
-    const { ZZFX } = await import('./zzfx.js');
-    window.zzfxG = (...params) => ZZFX.buildSamples(...params);
-    window.zzfxR = ZZFX.sampleRate;
+    const mod = await import('./zzfx.js');
+    window.zzfxG = (...params) => mod.ZZFX.buildSamples(...params);
+    window.zzfxR = mod.ZZFX.sampleRate;
     await new Promise((resolve, reject) => {
       const script = document.createElement('script');
       script.src = 'zzfxm.js';
@@ -356,7 +517,8 @@ window.addEventListener('load', async () => {
       script.onerror = () => reject(new Error('zzfxm.js failed to load'));
       document.body.append(script);
     });
-    audioCtx = ZZFX.audioContext;
+    audioCtx = mod.ZZFX.audioContext;
+    ZZFX = mod.ZZFX;
     // Decide the context state first so a disabled or paused game never sounds.
     syncAudio();
     ZZFX.playSamples(zzfxM(...SONG), 1, 1, 0, true);
