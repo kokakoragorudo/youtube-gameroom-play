@@ -29,9 +29,13 @@ const HEDGEHOG_SIZE = 0.42;
 const HEDGEHOG_X = -0.35;
 const ART_PX = HEDGEHOG_SIZE / 16; // world units per art pixel
 const RESTART_DELAY = 0.6;
-const SPAWN_MARGIN = 0.3; // chimneys appear this far past the screen edge
+const SPAWN_MARGIN = 0.9; // chimneys appear this far past the screen edge; room for a letter 0.55 behind one
 const HIGH_FROM_SCORE = 1;
 const HIGH_CHANCE = 0.5;
+const LETTER_CHANCE = 0.5; // per chimney
+const LETTER_Y = 0.72; // pickup tile bottom, high enough that only a jump reaches it
+const LETTER_DX = [0.4, 0.55]; // distance from the chimney center, before or after it
+const LETTER_POINTS = 2;
 
 // Art pixels. The hedgehog's collision box sits inside its 16x16 tile, and its
 // tile sinks one art pixel into the roof so the feet touch the roof line.
@@ -43,7 +47,7 @@ const CHIMNEYS = {
 };
 
 // World units per second; the cap keeps a high chimney clearable.
-const speedAt = (score) => Math.min(1.3 + 0.04 * score, 2.1);
+const speedAt = (passed) => Math.min(1.3 + 0.04 * passed, 2.1);
 
 const COLORS = {
   sky: '#0b1026',
@@ -72,13 +76,13 @@ const STARS = [
 
 // phase: 'title' -> 'playing' -> 'over' -> 'playing' ...
 // Only game state lives here; playtests snapshot it and must not see effects.
-const state = { phase: 'title', y: 0, vy: 0, t: 0, scroll: 0, chimneys: [], nextIn: 0, score: 0, best: 0, overFor: 0 };
+const state = { phase: 'title', y: 0, vy: 0, t: 0, scroll: 0, chimneys: [], letters: [], nextIn: 0, passed: 0, score: 0, best: 0, overFor: 0 };
 const view = { width: 0, height: 0, paused: false };
 
-// Effects only. Particles and letters use world units (y up from the roof);
+// Effects only. Particles and flyers use world units (y up from the roof);
 // shake is in world units and flash is 0..1.
 const MAX_PARTICLES = 200;
-const fx = { particles: [], letters: [], shake: 0, flash: 0 };
+const fx = { particles: [], flyers: [], shake: 0, flash: 0 };
 
 // ZzFX parameter lists: volume, randomness, frequency, attack, sustain,
 // release, shape, shapeCurve, slide, deltaSlide, pitchJump, pitchJumpTime,
@@ -116,6 +120,7 @@ const SOUNDS = {
   start: [.5, 0, 330, .02, .08, .12, 0, 1, 8],
   jump: [.35, .05, 300, 0, .04, .1, 1, 1.5, 12],
   score: [.5, .05, 1100, 0, .04, .2, 1, 1, 0, 0, 500, .05],
+  letter: [.45, .05, 1500, 0, .05, .25, 0, 1, 0, 0, 700, .06],
   hit: [.7, 0, 200, 0, .08, .45, 2, 1.5, -.6, 0, 0, 0, 0, .6],
 };
 
@@ -154,12 +159,12 @@ function updateFx(dt, worldSpeed) {
     p.life -= dt;
   }
   fx.particles = fx.particles.filter((p) => p.life > 0 && p.y > -0.05);
-  for (const l of fx.letters) {
-    l.x -= worldSpeed * dt;
-    l.y += 0.45 * dt;
-    l.life -= dt;
+  for (const f of fx.flyers) {
+    f.x -= worldSpeed * dt;
+    f.y += 0.45 * dt;
+    f.life -= dt;
   }
-  fx.letters = fx.letters.filter((l) => l.life > 0);
+  fx.flyers = fx.flyers.filter((f) => f.life > 0);
   fx.shake = Math.max(0, fx.shake - dt * 0.12);
   fx.flash = Math.max(0, fx.flash - dt * 2.5);
 }
@@ -195,15 +200,22 @@ function chimneyBox(c) {
   return { l: c.x - (k.w / 2) * ART_PX, r: c.x + (k.w / 2) * ART_PX, b: 0, t: k.h * ART_PX };
 }
 
+// The art is 12x8 px at columns 2..13, rows 4..11 of the tile; l is the pickup.
+function letterBox(l) {
+  return { l: l.x - 6 * ART_PX, r: l.x + 6 * ART_PX, b: l.y + 4 * ART_PX, t: l.y + 12 * ART_PX };
+}
+
 function startRun() {
   state.phase = 'playing';
   state.y = 0;
   state.vy = 0;
   state.chimneys = [];
-  state.nextIn = 0; // the first chimney spawns at once and arrives in about 1.3 s
+  state.letters = [];
+  state.nextIn = 0; // the first chimney spawns at once and arrives in about 1.7 s
+  state.passed = 0;
   state.score = 0;
   state.overFor = 0;
-  fx.letters = [];
+  fx.flyers = [];
   sfx('start');
 }
 
@@ -220,9 +232,14 @@ function press() {
 }
 
 function spawnChimney(halfWidth) {
-  const high = state.score >= HIGH_FROM_SCORE && Math.random() < HIGH_CHANCE;
-  state.chimneys.push({ x: halfWidth + SPAWN_MARGIN, kind: high ? 'high' : 'low', scored: false });
-  const gapMin = speedAt(state.score) * AIR_TIME + 0.1;
+  const high = state.passed >= HIGH_FROM_SCORE && Math.random() < HIGH_CHANCE;
+  const x = halfWidth + SPAWN_MARGIN;
+  state.chimneys.push({ x, kind: high ? 'high' : 'low', scored: false });
+  if (Math.random() < LETTER_CHANCE) {
+    const dx = LETTER_DX[0] + Math.random() * (LETTER_DX[1] - LETTER_DX[0]);
+    state.letters.push({ x: x + (Math.random() < 0.5 ? -dx : dx), y: LETTER_Y });
+  }
+  const gapMin = speedAt(state.passed) * AIR_TIME + 0.1;
   state.nextIn = gapMin + Math.random() * 0.9;
 }
 
@@ -243,7 +260,7 @@ function update(dt) {
     return;
   }
 
-  const speed = speedAt(state.score);
+  const speed = speedAt(state.passed);
   updateFx(dt, speed);
   state.scroll += speed * dt;
   if (state.y > 0) {
@@ -262,6 +279,8 @@ function update(dt) {
   if (state.nextIn <= 0) spawnChimney(halfWidth);
   for (const c of state.chimneys) c.x -= speed * dt;
   state.chimneys = state.chimneys.filter((c) => c.x + 0.3 > -halfWidth);
+  for (const l of state.letters) l.x -= speed * dt;
+  state.letters = state.letters.filter((l) => l.x + 0.3 > -halfWidth);
 
   const hb = hedgehogBox();
   for (const c of state.chimneys) {
@@ -281,12 +300,21 @@ function update(dt) {
     }
     if (!c.scored && cb.r < hb.l) {
       c.scored = true;
+      state.passed++;
       state.score++;
       sfx('score');
-      fx.letters.push({ x: c.x, y: cb.t + 0.05, life: 0.9, max: 0.9 });
       burst(c.x, cb.t, 10, 1, 2, [COLORS.letter], true);
     }
   }
+
+  state.letters = state.letters.filter((l) => {
+    if (!overlaps(hb, letterBox(l))) return true;
+    state.score += LETTER_POINTS;
+    sfx('letter');
+    fx.flyers.push({ x: l.x, y: l.y, life: 0.9, max: 0.9 });
+    burst(l.x, l.y + 0.1, 10, 1, 2, [COLORS.letter]);
+    return false;
+  });
 }
 
 function resize() {
@@ -383,14 +411,21 @@ function draw() {
     for (const c of state.chimneys) {
       drawFrame(SHEET.frames[CHIMNEYS[c.kind].frame], px(wx(c.x - HEDGEHOG_SIZE / 2), dpr), roofTop - tileCss, tileCss);
     }
+    for (const l of state.letters) {
+      const bob = Math.round(Math.sin(state.t * 4 + l.x * 3)) * art;
+      drawFrame(SHEET.frames.letter, px(wx(l.x - HEDGEHOG_SIZE / 2), dpr), px(roofTop - l.y * u - tileCss, dpr) + bob, tileCss);
+    }
     const frame = state.phase === 'over' ? SHEET.frames.hit
       : state.y > 0 ? SHEET.frames.jump
         : SHEET.run[Math.floor(state.t * RUN_FPS) % SHEET.run.length];
     drawFrame(frame, L.hedgehog.x, L.hedgehog.y, L.hedgehog.size);
 
-    for (const l of fx.letters) {
-      ctx.globalAlpha = Math.min(1, (l.life / l.max) * 1.5);
-      drawFrame(SHEET.frames.letter, px(wx(l.x - HEDGEHOG_SIZE / 2), dpr), px(roofTop - l.y * u - tileCss, dpr), tileCss);
+    for (const f of fx.flyers) {
+      ctx.globalAlpha = Math.min(1, (f.life / f.max) * 1.5);
+      const fx0 = px(wx(f.x - HEDGEHOG_SIZE / 2), dpr);
+      const fy0 = px(roofTop - f.y * u - tileCss, dpr);
+      drawFrame(SHEET.frames.letter, fx0, fy0, tileCss);
+      text(`+${LETTER_POINTS}`, fx0 + tileCss / 2, fy0 - u * 0.04, u * 0.07, COLORS.text);
     }
     ctx.globalAlpha = 1;
   }
@@ -409,6 +444,7 @@ function draw() {
     text('Rooftop Courier', cx, cy - 0.5 * u, u * 0.17, COLORS.text);
     text('Tap, click, or press Space', cx, cy - 0.22 * u, u * 0.08, COLORS.text);
     text('to start and to jump', cx, cy - 0.1 * u, u * 0.07, COLORS.text);
+    text(`Grab letters for +${LETTER_POINTS}`, cx, cy + 0.02 * u, u * 0.07, COLORS.text);
   } else {
     text(String(state.score), cx, hudY, u * 0.14, COLORS.text);
   }
