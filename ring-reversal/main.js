@@ -268,6 +268,8 @@ function draw() {
 }
 
 // Browsers keep audio locked until a user gesture, so every input retries.
+// A touch counts as a gesture only when it ends, so pointerup retries too.
+window.addEventListener('pointerup', syncAudio);
 canvas.addEventListener('pointerdown', (e) => { e.preventDefault(); syncAudio(); press(); });
 window.addEventListener('keydown', (e) => {
   syncAudio();
