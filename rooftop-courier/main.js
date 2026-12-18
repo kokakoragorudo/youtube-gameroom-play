@@ -231,15 +231,19 @@ function press() {
   } else if (state.overFor >= RESTART_DELAY) startRun();
 }
 
+// A chimney spawns just past the screen edge, but never less than gapMin
+// behind the last one: after the screen narrows, an older chimney can still
+// wait beyond the new edge.
 function spawnChimney(halfWidth) {
   const high = state.passed >= HIGH_FROM_SCORE && Math.random() < HIGH_CHANCE;
-  const x = halfWidth + SPAWN_MARGIN;
+  const gapMin = speedAt(state.passed) * AIR_TIME + 0.1;
+  const last = state.chimneys.at(-1);
+  const x = Math.max(halfWidth + SPAWN_MARGIN, last ? last.x + gapMin : -Infinity);
   state.chimneys.push({ x, kind: high ? 'high' : 'low', scored: false });
   if (Math.random() < LETTER_CHANCE) {
     const dx = LETTER_DX[0] + Math.random() * (LETTER_DX[1] - LETTER_DX[0]);
     state.letters.push({ x: x + (Math.random() < 0.5 ? -dx : dx), y: LETTER_Y });
   }
-  const gapMin = speedAt(state.passed) * AIR_TIME + 0.1;
   state.nextIn = gapMin + Math.random() * 0.9;
 }
 
