@@ -28,28 +28,42 @@ const WAVE_PER_POINT = 3;
 const WAVE_MAX = 45;
 const WAVE_K = (2 * Math.PI) / 10; // drawn wavelength of 10
 
-// ZzFX parameter lists: volume, randomness, frequency, attack, sustain,
-// release, shape, shapeCurve, slide, deltaSlide, pitchJump, pitchJumpTime,
-// repeatTime, noise.
-const SOUNDS = {
-  land: [.6, .05, 110, 0, .02, .12, 2, 1.5, -3, 0, 0, 0, 0, .4],
-  splash: [.7, .05, 500, .02, .15, .45, 0, 1, -2, 0, 0, 0, 0, 5],
-};
-
 const CARGO = {
-  crate: { w: 1.0, h: 1.0, density: 1.0, color: '#c98a4b', edge: '#7a4a1e' },
-  plank: { w: 2.2, h: 0.35, density: 0.8, color: '#b9a06a', edge: '#6e5a2c' },
-  lantern: { w: 0.6, h: 0.9, density: 0.35, color: '#e8554e', edge: '#8c1f24' },
-  pot: { w: 0.9, h: 0.7, density: 3.0, color: '#5b6275', edge: '#2a2f3d' },
+  crate: { w: 1.0, h: 1.0, density: 1.0 },
+  plank: { w: 2.2, h: 0.4, density: 0.8 },
+  lantern: { w: 0.6, h: 0.9, density: 0.35 },
+  pot: { w: 0.9, h: 0.7, density: 3.0 },
 };
 const KINDS = Object.keys(CARGO);
+
+// Meters per art pixel. Every sprite is its physics size divided by this, so
+// the picture is the collision box.
+const ART_PX = 0.1;
+
+// sprites.png is one row, packed left to right in this order with no gaps, each
+// top-aligned at y = 0. The order and the sizes must match sprites.mjs.
+const SPRITE_SIZES = [
+  ['raft', RAFT_HALF * 2, RAFT_HALF_THICK * 2],
+  ...KINDS.map((kind) => [kind, CARGO[kind].w, CARGO[kind].h]),
+];
+const SPRITES = {};
+{
+  let x = 0;
+  for (const [name, w, h] of SPRITE_SIZES) {
+    SPRITES[name] = { x, w: Math.round(w / ART_PX), h: Math.round(h / ART_PX) };
+    x += SPRITES[name].w;
+  }
+}
+const sprites = new Image();
+sprites.src = 'sprites.png';
+const spritesReady = sprites.decode();
+let spritesLoaded = false;
+spritesReady.then(() => { spritesLoaded = true; }, () => {});
 
 const COLORS = {
   skyTop: '#070c22',
   skyBottom: '#1b2a5a',
   glow: '#ffd98a',
-  raft: '#8a5a2e',
-  raftEdge: '#4d2f14',
   water: 'rgba(20, 70, 120, 0.55)',
   waterLine: 'rgba(140, 200, 255, 0.7)',
   text: '#ffffff',
@@ -62,32 +76,79 @@ const LIGHTS = [
   [0.2, 0.35, 2], [0.65, 0.3, 3], [0.45, 0.4, 2], [0.85, 0.42, 2.5], [0.08, 0.5, 2],
 ];
 
+// ZzFX parameter lists: volume, randomness, frequency, attack, sustain,
+// release, shape, shapeCurve, slide, deltaSlide, pitchJump, pitchJumpTime,
+// repeatTime, noise. Randomness stays 0 so every loop sounds the same. Every
+// sound has its own length, which the playtest uses to tell them apart.
+const SOUNDS = {
+  start: [.5, 0, 440, .02, .1, .15, 0, 1, 0, 0, 200, .06],
+  drop: [.3, 0, 180, 0, .03, .1, 0, 1, -8],
+  splash: [.7, .05, 500, .02, .15, .45, 0, 1, -2, 0, 0, 0, 0, 5],
+};
+// One landing sound per cargo kind.
+const LAND = {
+  crate: [.7, 0, 90, 0, .02, .14, 0, 1, -6, 0, 0, 0, 0, .2],       // woody thunk
+  plank: [.45, 0, 700, 0, .01, .05, 2, 1, -3, 0, 0, 0, 0, .4],     // clack
+  lantern: [.3, 0, 2000, 0, .005, .03, 0, 1, 0, 0, 300, .01],      // light paper tick
+  pot: [.6, 0, 300, 0, .03, .35, 3, 1.5, 0, 0, 120, .01],          // heavy metallic clank
+};
+Object.assign(SOUNDS, Object.fromEntries(KINDS.map((kind) => [`land-${kind}`, LAND[kind]])));
+
+// ZzFXM song: [instruments, patterns, order, bpm]. Patterns are
+// [instrument, pan, ...notes]: note 12 is the instrument's base frequency, each
+// step is a semitone, 0 holds, and each note is a 16th. A minor pentatonic.
+const SONG = (() => {
+  const instruments = [
+    [.45, 0, 55, .03, .25, .4, 0],          // soft bass: sine, A1 at note 12
+    [.3, 0, 220, .005, .05, .5, 1, 1],      // koto-like pluck: triangle, A3 at note 12
+    [.08, 0, 4000, 0, .004, .02, 4, 1],     // light percussion tick
+  ];
+  const tick = [0, 0, 0, 0, 12, 0, 0, 0, 0, 0, 0, 0, 12, 0, 0, 0];
+  const bar = (bass, pluck) => [
+    [0, 0, ...bass],
+    [1, .25, ...pluck],
+    [2, -.3, ...tick],
+  ];
+  const patterns = [
+    // A
+    bar([12, 0, 0, 0, 0, 0, 0, 0, 19, 0, 0, 0, 0, 0, 0, 0],
+      [24, 0, 0, 0, 0, 0, 27, 0, 29, 0, 0, 0, 27, 0, 0, 0]),
+    // D
+    bar([17, 0, 0, 0, 0, 0, 0, 0, 24, 0, 0, 0, 0, 0, 0, 0],
+      [29, 0, 0, 0, 27, 0, 0, 0, 24, 0, 0, 0, 0, 0, 22, 0]),
+    // E to A
+    bar([19, 0, 0, 0, 0, 0, 0, 0, 12, 0, 0, 0, 0, 0, 0, 0],
+      [31, 0, 0, 0, 0, 0, 34, 0, 31, 0, 0, 0, 29, 0, 0, 0]),
+  ];
+  return [instruments, patterns, [0, 1, 0, 2], 85]; // 4 bars of about 2.8 s
+})();
+
+let audioOn = yt ? yt.system.isAudioEnabled() : true;
+let audioCtx = null;
+let ZZFX = null; // set once zzfx.js has loaded
+
+// The single gate for sound: YouTube's audio setting and the pause state.
+// One context suspend covers the BGM and any later sound effects.
+function syncAudio() {
+  if (!audioCtx) return;
+  if (audioOn && !view.paused) audioCtx.resume();
+  else audioCtx.suspend();
+}
+
+function sfx(name) {
+  if (audioOn && !view.paused && ZZFX) ZZFX.play(...SOUNDS[name]);
+}
+
 // phase: 'title' -> 'playing' -> 'over' -> 'playing' ...
 // falling is the piece that has not touched anything yet, or null.
 const state = {
-  phase: 'title', score: 0, best: 0, overFor: 0, aimX: 0, aiming: false,
+  phase: 'title', score: 0, best: 0, newBest: false, overFor: 0, aimX: 0, aiming: false,
   next: null, bag: [], pieces: [], falling: null, waveT: 0,
 };
 const view = { width: 0, height: 0, dpr: 1, scale: 1, t: 0, paused: false };
 
 let world = null;
 let raft = null;
-let audioOn = yt ? yt.system.isAudioEnabled() : true;
-
-// The single gate for sound: YouTube's audio setting and the pause state.
-// zzfx and zzfxX exist only once zzfx.js has loaded.
-function sfx(name) {
-  if (audioOn && !view.paused && typeof zzfx === 'function') zzfx(...SOUNDS[name]);
-}
-
-// zzfx() queues a sound even on a suspended context, so the context must also
-// stop whenever sfx() would refuse to play.
-function syncAudio() {
-  if (typeof zzfxX !== 'object') return;
-  if (audioOn && !view.paused) zzfxX.resume();
-  else zzfxX.suspend();
-}
-
 const waveTorque = () => Math.min(WAVE_MAX, WAVE_PER_POINT * state.score) * Math.sin((2 * Math.PI * state.waveT) / WAVE_PERIOD);
 
 function pullKind() {
@@ -116,8 +177,10 @@ function buildWorld() {
     if (a !== falling.body && b !== falling.body) return;
     falling.landed = true;
     state.falling = null;
-    sfx('land');
-    if (state.phase === 'playing') state.score += 1;
+    if (state.phase === 'playing') {
+      state.score += 1;
+      sfx(`land-${falling.kind}`);
+    }
   });
 }
 
@@ -125,6 +188,7 @@ function startRun() {
   buildWorld();
   state.phase = 'playing';
   state.score = 0;
+  state.newBest = false;
   state.overFor = 0;
   state.aimX = 0;
   state.aiming = false;
@@ -133,6 +197,7 @@ function startRun() {
   state.waveT = 0;
   state.bag = [];
   state.next = pullKind();
+  sfx('start');
 }
 
 function pieceExtentY(piece) {
@@ -159,6 +224,7 @@ function drop() {
   state.pieces.push(piece);
   state.falling = piece;
   state.next = pullKind();
+  sfx('drop');
 }
 
 function stepWorld() {
@@ -168,11 +234,15 @@ function stepWorld() {
   state.waveT += STEP;
   if (state.phase !== 'playing') return;
   if (state.pieces.some((p) => p.body.getPosition().y < LOST_Y)) {
-    sfx('splash');
     state.phase = 'over';
     state.overFor = 0;
     state.aiming = false;
-    state.best = Math.max(state.best, state.score);
+    sfx('splash');
+    if (state.score > state.best) {
+      state.best = state.score;
+      state.newBest = true;
+      saveBest();
+    }
   }
 }
 
@@ -208,6 +278,7 @@ function resize() {
   view.dpr = window.devicePixelRatio || 1;
   canvas.width = Math.round(view.width * view.dpr);
   canvas.height = Math.round(view.height * view.dpr);
+  ctx.imageSmoothingEnabled = false; // resizing the canvas resets it
   view.scale = targetScale();
 }
 
@@ -215,25 +286,16 @@ const sx = (x) => view.width / 2 + x * view.scale;
 const sy = (y) => view.height - (y + WATER_BELOW) * view.scale;
 const worldX = (px) => Math.max(-AIM_LIMIT, Math.min(AIM_LIMIT, (px - view.width / 2) / view.scale));
 
-function rect(x, y, w, h, angle, fill, stroke) {
+// Draws a sprite centered on (x, y) meters, turned by `angle` radians.
+function drawSprite(name, x, y, angle) {
+  const src = SPRITES[name];
+  const pw = src.w * ART_PX * view.scale;
+  const ph = src.h * ART_PX * view.scale;
   ctx.save();
   ctx.translate(sx(x), sy(y));
   ctx.rotate(-angle);
-  const pw = w * view.scale;
-  const ph = h * view.scale;
-  ctx.fillStyle = fill;
-  ctx.fillRect(-pw / 2, -ph / 2, pw, ph);
-  if (stroke) {
-    ctx.strokeStyle = stroke;
-    ctx.lineWidth = Math.max(1.5, view.scale * 0.06);
-    ctx.strokeRect(-pw / 2, -ph / 2, pw, ph);
-  }
+  ctx.drawImage(sprites, src.x, 0, src.w, src.h, -pw / 2, -ph / 2, pw, ph);
   ctx.restore();
-}
-
-function drawKind(kind, x, y, angle) {
-  const spec = CARGO[kind];
-  rect(x, y, spec.w, spec.h, angle, spec.color, spec.edge);
 }
 
 function drawText(text, x, y, size, color, weight = '700') {
@@ -262,16 +324,18 @@ function draw() {
   }
   ctx.globalAlpha = 1;
 
-  const raftAngle = state.phase === 'title' ? 0.04 * Math.sin(view.t * 1.3) : raft.getAngle();
-  rect(0, 0, RAFT_HALF * 2, RAFT_HALF_THICK * 2, raftAngle, COLORS.raft, COLORS.raftEdge);
-  for (const p of state.pieces) {
-    const pos = p.body.getPosition();
-    drawKind(p.kind, pos.x, pos.y, p.body.getAngle());
-  }
-  if (state.phase === 'playing' && !state.falling) {
-    ctx.globalAlpha = 0.45;
-    drawKind(state.next, state.aimX, stackTop() + DROP_ABOVE, 0);
-    ctx.globalAlpha = 1;
+  if (spritesLoaded) {
+    const raftAngle = state.phase === 'title' ? 0.04 * Math.sin(view.t * 1.3) : raft.getAngle();
+    drawSprite('raft', 0, 0, raftAngle);
+    for (const p of state.pieces) {
+      const pos = p.body.getPosition();
+      drawSprite(p.kind, pos.x, pos.y, p.body.getAngle());
+    }
+    if (state.phase === 'playing' && !state.falling) {
+      ctx.globalAlpha = 0.45;
+      drawSprite(state.next, state.aimX, stackTop() + DROP_ABOVE, 0);
+      ctx.globalAlpha = 1;
+    }
   }
 
   // A standing wave whose slope at the pivot is the tilt the wave torque holds
@@ -303,18 +367,22 @@ function draw() {
     ctx.translate(px, py);
     ctx.scale(k, k);
     ctx.translate(-sx(0), -sy(0));
-    drawKind(state.next, 0, 0, 0);
+    if (spritesLoaded) drawSprite(state.next, 0, 0, 0);
     ctx.restore();
     drawText('NEXT', px, py - unit * 0.08, unit * 0.035, COLORS.textDim);
   }
   if (state.phase === 'title') {
     drawText('Tipsy Raft', width / 2, height * 0.3, unit * 0.14, COLORS.text);
-    drawText('Tap to start', width / 2, height * 0.38, unit * 0.06, COLORS.glow);
+    drawText('Drag to aim, lift to drop', width / 2, height * 0.38, unit * 0.05, COLORS.text);
+    drawText('Keep the raft level', width / 2, height * 0.43, unit * 0.05, COLORS.textDim);
+    drawText('Tap to start', width / 2, height * 0.5, unit * 0.06, COLORS.glow);
+    if (state.best > 0) drawText(`Best ${state.best}`, width / 2, height * 0.57, unit * 0.05, COLORS.textDim);
   }
   if (state.phase === 'over') {
     drawText('Game Over', width / 2, height * 0.28, unit * 0.12, COLORS.text);
     drawText(`Score ${state.score} · Best ${state.best}`, width / 2, height * 0.36, unit * 0.06, COLORS.text);
-    if (state.overFor >= RESTART_DELAY) drawText('Tap to play again', width / 2, height * 0.43, unit * 0.06, COLORS.glow);
+    if (state.newBest) drawText('New best!', width / 2, height * 0.43, unit * 0.06, COLORS.glow);
+    if (state.overFor >= RESTART_DELAY) drawText('Tap to play again', width / 2, height * 0.5, unit * 0.06, COLORS.glow);
   }
 }
 
@@ -332,16 +400,17 @@ function startInput() {
 canvas.addEventListener('pointerdown', (e) => {
   e.preventDefault();
   syncAudio();
-  if (startInput()) return;
+  if (view.paused || startInput()) return;
   state.aiming = true;
   state.aimX = worldX(e.clientX);
 });
 canvas.addEventListener('pointermove', (e) => {
+  if (view.paused) return;
   if (e.pointerType === 'mouse' || state.aiming) state.aimX = worldX(e.clientX);
 });
 window.addEventListener('pointerup', (e) => {
   syncAudio();
-  if (!state.aiming) return;
+  if (view.paused || !state.aiming) return;
   state.aiming = false;
   state.aimX = worldX(e.clientX);
   drop();
@@ -351,7 +420,7 @@ window.addEventListener('keydown', (e) => {
   syncAudio();
   if (e.code !== 'Space') return;
   e.preventDefault();
-  if (e.repeat) return;
+  if (e.repeat || view.paused) return;
   if (!startInput()) drop();
 });
 
@@ -384,13 +453,56 @@ if (yt) {
   });
 }
 
+// The save is the JSON string {"best": <int>}. Anything else, from an older
+// build or a broken write, reads as no high score.
+function parseBest(raw) {
+  try {
+    const best = JSON.parse(raw).best;
+    return Number.isInteger(best) && best > 0 ? best : 0;
+  } catch {
+    return 0;
+  }
+}
+
+// Resolves true once loadData has finished, so a save can never run before
+// the load. If the load fails we never save, to avoid overwriting a higher
+// stored score we could not read.
+const loaded = yt
+  ? yt.game.loadData().then(
+      (raw) => { state.best = Math.max(state.best, parseBest(raw)); return true; },
+      (err) => { console.warn('loadData failed', err); return false; },
+    )
+  : Promise.resolve(false);
+
+function saveBest() {
+  loaded.then((ok) => {
+    if (ok) return yt.game.saveData(JSON.stringify({ best: state.best }));
+  }).catch((err) => console.warn('saveData failed', err));
+}
+
 // ZzFX creates its AudioContext as it loads, which holds the main thread for
 // about 80 ms, so it loads after the load event and stays off the first frame.
-window.addEventListener('load', () => {
-  const script = document.createElement('script');
-  script.src = 'zzfx.js';
-  script.onload = syncAudio;
-  document.body.append(script);
+// zzfxm.js is a classic script that reads the globals zzfxG and zzfxR.
+window.addEventListener('load', async () => {
+  try {
+    const mod = await import('./zzfx.js');
+    window.zzfxG = (...params) => mod.ZZFX.buildSamples(...params);
+    window.zzfxR = mod.ZZFX.sampleRate;
+    await new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = 'zzfxm.js';
+      script.onload = resolve;
+      script.onerror = () => reject(new Error('zzfxm.js failed to load'));
+      document.body.append(script);
+    });
+    audioCtx = mod.ZZFX.audioContext;
+    ZZFX = mod.ZZFX;
+    // Decide the context state first so a disabled or paused game never sounds.
+    syncAudio();
+    ZZFX.playSamples(zzfxM(...SONG), 1, 1, 0, true);
+  } catch (err) {
+    console.error('BGM failed to start', err);
+  }
 });
 
 window.addEventListener('resize', () => { resize(); draw(); });
@@ -399,6 +511,6 @@ resize();
 draw();
 if (yt) {
   yt.game.firstFrameReady();
-  yt.game.gameReady();
+  Promise.all([spritesReady, loaded]).then(() => yt.game.gameReady(), (err) => console.error('sprites failed to load', err));
 }
 rafId = requestAnimationFrame(frame);
