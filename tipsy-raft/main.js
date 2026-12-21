@@ -22,6 +22,19 @@ const VIEW_WIDTH = 9;
 const WATER_BELOW = 2.5;
 const MIN_VIEW_TOP = 11;
 const VIEW_MARGIN = 2.5;
+// The wave is a sine torque on the raft; its strength grows with the score.
+const WAVE_PERIOD = 2.8;
+const WAVE_PER_POINT = 3;
+const WAVE_MAX = 45;
+const WAVE_K = (2 * Math.PI) / 10; // drawn wavelength of 10
+
+// ZzFX parameter lists: volume, randomness, frequency, attack, sustain,
+// release, shape, shapeCurve, slide, deltaSlide, pitchJump, pitchJumpTime,
+// repeatTime, noise.
+const SOUNDS = {
+  land: [.6, .05, 110, 0, .02, .12, 2, 1.5, -3, 0, 0, 0, 0, .4],
+  splash: [.7, .05, 500, .02, .15, .45, 0, 1, -2, 0, 0, 0, 0, 5],
+};
 
 const CARGO = {
   crate: { w: 1.0, h: 1.0, density: 1.0, color: '#c98a4b', edge: '#7a4a1e' },
@@ -53,12 +66,29 @@ const LIGHTS = [
 // falling is the piece that has not touched anything yet, or null.
 const state = {
   phase: 'title', score: 0, best: 0, overFor: 0, aimX: 0, aiming: false,
-  next: null, bag: [], pieces: [], falling: null,
+  next: null, bag: [], pieces: [], falling: null, waveT: 0,
 };
 const view = { width: 0, height: 0, dpr: 1, scale: 1, t: 0, paused: false };
 
 let world = null;
 let raft = null;
+let audioOn = yt ? yt.system.isAudioEnabled() : true;
+
+// The single gate for sound: YouTube's audio setting and the pause state.
+// zzfx and zzfxX exist only once zzfx.js has loaded.
+function sfx(name) {
+  if (audioOn && !view.paused && typeof zzfx === 'function') zzfx(...SOUNDS[name]);
+}
+
+// zzfx() queues a sound even on a suspended context, so the context must also
+// stop whenever sfx() would refuse to play.
+function syncAudio() {
+  if (typeof zzfxX !== 'object') return;
+  if (audioOn && !view.paused) zzfxX.resume();
+  else zzfxX.suspend();
+}
+
+const waveTorque = () => Math.min(WAVE_MAX, WAVE_PER_POINT * state.score) * Math.sin((2 * Math.PI * state.waveT) / WAVE_PERIOD);
 
 function pullKind() {
   if (!state.bag.length) {
@@ -86,6 +116,7 @@ function buildWorld() {
     if (a !== falling.body && b !== falling.body) return;
     falling.landed = true;
     state.falling = null;
+    sfx('land');
     if (state.phase === 'playing') state.score += 1;
   });
 }
@@ -99,6 +130,7 @@ function startRun() {
   state.aiming = false;
   state.pieces = [];
   state.falling = null;
+  state.waveT = 0;
   state.bag = [];
   state.next = pullKind();
 }
@@ -131,10 +163,12 @@ function drop() {
 
 function stepWorld() {
   const angle = raft.getAngle();
-  raft.applyTorque(-SPRING * angle - DAMPING * raft.getAngularVelocity(), true);
+  raft.applyTorque(-SPRING * angle - DAMPING * raft.getAngularVelocity() + waveTorque(), true);
   world.step(STEP);
+  state.waveT += STEP;
   if (state.phase !== 'playing') return;
   if (state.pieces.some((p) => p.body.getPosition().y < LOST_Y)) {
+    sfx('splash');
     state.phase = 'over';
     state.overFor = 0;
     state.aiming = false;
@@ -240,11 +274,21 @@ function draw() {
     ctx.globalAlpha = 1;
   }
 
-  const waterY = sy(0);
+  // A standing wave whose slope at the pivot is the tilt the wave torque holds
+  // the raft at, so the raft rides the drawn water.
+  const crest = waveTorque() / (SPRING * WAVE_K);
+  const surface = new Path2D();
+  for (let px = 0; px <= width + 8; px += 8) {
+    surface.lineTo(px, sy(crest * Math.sin(WAVE_K * (px - width / 2) / view.scale)));
+  }
+  const body = new Path2D(surface);
+  body.lineTo(width, height);
+  body.lineTo(0, height);
   ctx.fillStyle = COLORS.water;
-  ctx.fillRect(0, waterY, width, height - waterY);
-  ctx.fillStyle = COLORS.waterLine;
-  ctx.fillRect(0, waterY, width, 2);
+  ctx.fill(body);
+  ctx.strokeStyle = COLORS.waterLine;
+  ctx.lineWidth = 2;
+  ctx.stroke(surface);
 
   const unit = Math.min(width, height);
   if (state.phase !== 'title') {
@@ -283,8 +327,11 @@ function startInput() {
   return state.phase === 'over';
 }
 
+// Browsers keep audio locked until a user gesture, so every input retries.
+// A touch counts as a gesture only when it ends, so pointerup retries too.
 canvas.addEventListener('pointerdown', (e) => {
   e.preventDefault();
+  syncAudio();
   if (startInput()) return;
   state.aiming = true;
   state.aimX = worldX(e.clientX);
@@ -293,6 +340,7 @@ canvas.addEventListener('pointermove', (e) => {
   if (e.pointerType === 'mouse' || state.aiming) state.aimX = worldX(e.clientX);
 });
 window.addEventListener('pointerup', (e) => {
+  syncAudio();
   if (!state.aiming) return;
   state.aiming = false;
   state.aimX = worldX(e.clientX);
@@ -300,6 +348,7 @@ window.addEventListener('pointerup', (e) => {
 });
 window.addEventListener('pointercancel', () => { state.aiming = false; });
 window.addEventListener('keydown', (e) => {
+  syncAudio();
   if (e.code !== 'Space') return;
   e.preventDefault();
   if (e.repeat) return;
@@ -319,15 +368,30 @@ function frame(now) {
 if (yt) {
   yt.system.onPause(() => {
     view.paused = true;
+    syncAudio();
     cancelAnimationFrame(rafId);
+  });
+  yt.system.onAudioEnabledChange((on) => {
+    audioOn = on;
+    syncAudio();
   });
   yt.system.onResume(() => {
     if (!view.paused) return;
     view.paused = false;
+    syncAudio();
     last = 0;
     rafId = requestAnimationFrame(frame);
   });
 }
+
+// ZzFX creates its AudioContext as it loads, which holds the main thread for
+// about 80 ms, so it loads after the load event and stays off the first frame.
+window.addEventListener('load', () => {
+  const script = document.createElement('script');
+  script.src = 'zzfx.js';
+  script.onload = syncAudio;
+  document.body.append(script);
+});
 
 window.addEventListener('resize', () => { resize(); draw(); });
 buildWorld();
