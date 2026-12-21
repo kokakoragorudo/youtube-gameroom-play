@@ -373,16 +373,16 @@ function draw() {
   }
   if (state.phase === 'title') {
     drawText('Tipsy Raft', width / 2, height * 0.3, unit * 0.14, COLORS.text);
-    drawText('Drag to aim, lift to drop', width / 2, height * 0.38, unit * 0.05, COLORS.text);
-    drawText('Keep the raft level', width / 2, height * 0.43, unit * 0.05, COLORS.textDim);
-    drawText('Tap to start', width / 2, height * 0.5, unit * 0.06, COLORS.glow);
-    if (state.best > 0) drawText(`Best ${state.best}`, width / 2, height * 0.57, unit * 0.05, COLORS.textDim);
+    drawText('Drag to aim, lift to drop', width / 2, height * 0.3 + unit * 0.13, unit * 0.05, COLORS.text);
+    drawText('Keep the raft level', width / 2, height * 0.3 + unit * 0.2, unit * 0.05, COLORS.textDim);
+    drawText('Tap to start', width / 2, height * 0.3 + unit * 0.29, unit * 0.06, COLORS.glow);
+    if (state.best > 0) drawText(`Best ${state.best}`, width / 2, height * 0.3 + unit * 0.37, unit * 0.05, COLORS.textDim);
   }
   if (state.phase === 'over') {
     drawText('Game Over', width / 2, height * 0.28, unit * 0.12, COLORS.text);
-    drawText(`Score ${state.score} · Best ${state.best}`, width / 2, height * 0.36, unit * 0.06, COLORS.text);
-    if (state.newBest) drawText('New best!', width / 2, height * 0.43, unit * 0.06, COLORS.glow);
-    if (state.overFor >= RESTART_DELAY) drawText('Tap to play again', width / 2, height * 0.5, unit * 0.06, COLORS.glow);
+    drawText(`Score ${state.score} · Best ${state.best}`, width / 2, height * 0.28 + unit * 0.1, unit * 0.06, COLORS.text);
+    if (state.newBest) drawText('New best!', width / 2, height * 0.28 + unit * 0.17, unit * 0.06, COLORS.glow);
+    if (state.overFor >= RESTART_DELAY) drawText('Tap to play again', width / 2, height * 0.28 + unit * 0.24, unit * 0.06, COLORS.glow);
   }
 }
 
